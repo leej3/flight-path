@@ -1121,9 +1121,15 @@ function convertControlPointsForProjection(
         return sourcePoints
     }
 
-    return sourcePoints.map(point =>
+    const projected = sourcePoints.map(point =>
         convertVector3BetweenProjections(point, radius, BASE_PROJECTION, target)
     )
+
+    if (target === 'flatworld') {
+        return projected.map(point => clampPointToFlatworld(point, radius))
+    }
+
+    return projected
 }
 
 interface FlatworldBounds {
@@ -1133,9 +1139,14 @@ interface FlatworldBounds {
     maxY: number;
 }
 
+const FLATWORLD_SAFE_RATIO = 0.985
+const FLATWORLD_MIN_SAMPLES = 512
+const FLATWORLD_SAMPLE_MULTIPLIER = 4
+
 function getFlatworldBounds(radius: number = EARTH_RADIUS): FlatworldBounds {
-    const halfWidth = Math.PI * radius
-    const halfHeight = (Math.PI * radius) / 2
+    const effectiveRadius = radius * FLATWORLD_SAFE_RATIO
+    const halfWidth = Math.PI * effectiveRadius
+    const halfHeight = (Math.PI * effectiveRadius) / 2
     return {
         minX: -halfWidth,
         maxX: halfWidth,
@@ -1153,6 +1164,14 @@ function isPointWithinBounds(point: THREE.Vector3, bounds: FlatworldBounds): boo
     )
 }
 
+function clampPointToFlatworld(point: THREE.Vector3, radius: number = EARTH_RADIUS): THREE.Vector3 {
+    const bounds = getFlatworldBounds(radius)
+    const clamped = point.clone()
+    clamped.x = Math.min(bounds.maxX, Math.max(bounds.minX, clamped.x))
+    clamped.y = Math.min(bounds.maxY, Math.max(bounds.minY, clamped.y))
+    return clamped
+}
+
 function isFlightWithinFlatworld(points: THREE.Vector3[], radius: number = EARTH_RADIUS): boolean {
     if (!points.length) {
         return true
@@ -1160,11 +1179,11 @@ function isFlightWithinFlatworld(points: THREE.Vector3[], radius: number = EARTH
 
     const bounds = getFlatworldBounds(radius)
     const curve = new THREE.CatmullRomCurve3(points)
-    const samples = Math.max(32, params.segmentCount)
+    const samples = Math.max(FLATWORLD_MIN_SAMPLES, params.segmentCount * FLATWORLD_SAMPLE_MULTIPLIER)
 
-    for (let i = 0; i <= samples; i++) {
-        const t = i / samples
-        const point = curve.getPoint(t)
+    const sampledPoints = curve.getPoints(samples)
+
+    for (const point of sampledPoints) {
         if (!isPointWithinBounds(point, bounds)) {
             return false
         }
@@ -1743,6 +1762,8 @@ function randomizeAllFlightCurves(): void {
     if (mergedCurves) {
         mergedCurves.applyUpdates()
     }
+
+    initializeFlights()
 }
 
 // Pre-generate all flight configurations on startup
