@@ -1,15 +1,32 @@
 import * as THREE from "three";
 import { Atmosphere } from "./Atmosphere.ts";
-import { latLngToVector3, getRandomPointOnSphere } from "./Utils.ts";
+import { getRandomPointOnSphere } from "./Utils.ts";
+import {
+  ProjectionType,
+  isGlobeProjection,
+  projectLatLngToVector3,
+} from "./Projection.ts";
 
 export class Earth {
   private radius: number;
+  private projection: ProjectionType;
+  private sphereMesh: THREE.Mesh | null;
+  private planeMesh: THREE.Mesh | null;
+  private texture: THREE.Texture | null;
   public mesh: THREE.Mesh | null;
   public atmosphere: Atmosphere;
   private onTextureLoaded: (() => void) | null;
 
-  constructor(radius: number = 3000, onTextureLoaded: (() => void) | null = null) {
+  constructor(
+    radius: number = 3000,
+    onTextureLoaded: (() => void) | null = null,
+    projection: ProjectionType = "globe"
+  ) {
     this.radius = radius;
+    this.projection = projection;
+    this.sphereMesh = null;
+    this.planeMesh = null;
+    this.texture = null;
     this.mesh = null;
     this.atmosphere = new Atmosphere(radius);
     this.onTextureLoaded = onTextureLoaded;
@@ -17,52 +34,63 @@ export class Earth {
   }
 
   private createEarth(): void {
-    const geometry = new THREE.SphereGeometry(this.radius, 64, 32); // Higher resolution for better texture quality
+    const sphereGeometry = new THREE.SphereGeometry(this.radius, 64, 32);
 
     // Load the world topology texture
     const textureLoader = new THREE.TextureLoader();
     const worldTexture = textureLoader.load(
       `${import.meta.env.BASE_URL}world.topo.jpg`,
-      // onLoad callback
       () => {
+        this.texture = worldTexture;
         if (this.onTextureLoaded) {
           this.onTextureLoaded();
         }
       },
-      // onProgress callback
       undefined,
-      // onError callback
       (error) => {
-        console.error('Error loading Earth texture:', error);
+        console.error("Error loading Earth texture:", error);
         if (this.onTextureLoaded) {
           this.onTextureLoaded();
         }
       }
     );
 
-    // Configure texture properties for better quality
     worldTexture.wrapS = THREE.RepeatWrapping;
     worldTexture.wrapT = THREE.ClampToEdgeWrapping;
     worldTexture.minFilter = THREE.LinearFilter;
     worldTexture.magFilter = THREE.LinearFilter;
-    worldTexture.flipY = true; // Flip texture vertically to correct orientation
+    worldTexture.flipY = true;
 
-    const material = new THREE.MeshPhongMaterial({
+    const sphereMaterial = new THREE.MeshPhongMaterial({
       map: worldTexture,
       shininess: 10,
     });
 
-    this.mesh = new THREE.Mesh(geometry, material);
-    this.mesh.position.set(0, 0, 0);
+    this.sphereMesh = new THREE.Mesh(sphereGeometry, sphereMaterial);
+    this.sphereMesh.position.set(0, 0, 0);
+    this.sphereMesh.rotation.y = -Math.PI / 2;
 
-    // Rotate the earth so that lat/lng (0,0) faces the camera
-    // This puts the prime meridian and equator intersection at center
-    this.mesh.rotation.y = -Math.PI / 2; // Rotate -90 degrees around Y-axis
+    const planeWidth = this.radius * Math.PI * 2;
+    const planeHeight = this.radius * Math.PI;
+    const planeGeometry = new THREE.PlaneGeometry(planeWidth, planeHeight, 1, 1);
+    const planeMaterial = new THREE.MeshPhongMaterial({
+      map: worldTexture,
+      shininess: 5,
+      side: THREE.DoubleSide,
+    });
+
+    this.planeMesh = new THREE.Mesh(planeGeometry, planeMaterial);
+    this.planeMesh.position.set(0, 0, 0);
+
+    this.applyProjection(this.projection);
   }
 
   public addToScene(scene: THREE.Scene): void {
-    if (this.mesh) {
-      scene.add(this.mesh);
+    if (this.sphereMesh) {
+      scene.add(this.sphereMesh);
+    }
+    if (this.planeMesh) {
+      scene.add(this.planeMesh);
     }
     if (this.atmosphere) {
       this.atmosphere.addToScene(scene);
@@ -77,7 +105,37 @@ export class Earth {
     return this.radius;
   }
 
-  public latLngToVector3(lat: number, lng: number): THREE.Vector3 {
-    return latLngToVector3(lat, lng, this.radius);
+  public setProjection(projection: ProjectionType): void {
+    if (this.projection === projection) {
+      return;
+    }
+    this.projection = projection;
+    this.applyProjection(projection);
+  }
+
+  public getProjection(): ProjectionType {
+    return this.projection;
+  }
+
+  private applyProjection(projection: ProjectionType): void {
+    const globe = isGlobeProjection(projection);
+    if (this.sphereMesh) {
+      this.sphereMesh.visible = globe;
+    }
+    if (this.planeMesh) {
+      this.planeMesh.visible = !globe;
+    }
+    this.mesh = globe ? this.sphereMesh : this.planeMesh;
+    if (this.atmosphere && this.atmosphere.mesh) {
+      this.atmosphere.mesh.visible = globe;
+    }
+  }
+
+  public latLngToVector3(
+    lat: number,
+    lng: number,
+    altitude: number = 0
+  ): THREE.Vector3 {
+    return projectLatLngToVector3(lat, lng, this.radius, this.projection, altitude);
   }
 }

@@ -13,6 +13,17 @@ import { Controls } from './Controls.ts'
 import { flights as dataFlights, type Flight as FlightData, type Geolocation } from './Data.ts'
 import { planes as planeDefinitions } from './Planes.ts'
 import { getSunVector3, getCurrentUtcTimeHours, animateCameraToPosition, vector3ToLatLng, hoursToTimeString, latLngToVector3 } from './Utils.ts'
+import {
+    ProjectionType,
+    ProjectionDefinition,
+    PROJECTION_DEFINITIONS,
+    findProjectionDefinitionByLabel,
+    getProjectionDefinition,
+    isGlobeProjection,
+    convertVector3BetweenProjections,
+    inverseProjectToLatLng,
+    listProjectionLabels
+} from './Projection.ts'
 
 // TypeScript interfaces
 interface PlaneEntry {
@@ -69,6 +80,7 @@ interface GuiParams {
     hidePlane: boolean;
     randomSpeed: boolean;
     returnFlight: boolean;
+    projection: string;
 }
 
 // Scene setup
@@ -78,6 +90,8 @@ const renderer = new THREE.WebGLRenderer({ antialias: true })
 renderer.setSize(window.innerWidth, window.innerHeight)
 renderer.setClearColor(0x000000)
 document.querySelector('#app')!.appendChild(renderer.domElement)
+
+let controls: OrbitControls | null = null
 
 // Setup Stats.js for performance monitoring
 const stats = new Stats()
@@ -105,6 +119,10 @@ let minLoadingTimeoutId: number | null = null
 
 const DEFAULT_PLANE_COLOR: number = 0xff6666
 const FALLBACK_PLANE_COUNT: number = 8
+const BASE_PROJECTION: ProjectionType = 'globe'
+const PROJECTION_LABELS: string[] = listProjectionLabels()
+let currentProjection: ProjectionType = BASE_PROJECTION
+let currentProjectionDefinition = getProjectionDefinition(currentProjection)
 
 function parseHexColor(colorValue: any, fallback: number = DEFAULT_PLANE_COLOR): number {
     if (typeof colorValue === 'number' && Number.isFinite(colorValue)) {
@@ -146,6 +164,7 @@ let svgAtlasInfo: SvgAtlasInfo | null = null
 let svgTexturePromise: Promise<{ texture: THREE.Texture; info: SvgAtlasInfo }> | null = null
 let loadingScreenElement: HTMLElement | null = null
 let footerCoordinatesElement: HTMLElement | null = null
+let footerProjectionElement: HTMLElement | null = null
 let controlsManager: Controls | null = null
 let guiControls: any = null
 
@@ -164,7 +183,8 @@ const params: GuiParams = {
     hidePath: false,
     hidePlane: false,
     randomSpeed: false,
-    returnFlight: true
+    returnFlight: true,
+    projection: currentProjectionDefinition.label
 }
 
 function clonePlaneEntry(entry: PlaneEntry | null): PlaneEntry | null {
@@ -485,6 +505,9 @@ function hideUIElementsDuringLoading(): void {
     if (footerCoordinatesElement) {
         footerCoordinatesElement.style.display = 'none'
     }
+    if (footerProjectionElement) {
+        footerProjectionElement.style.display = 'none'
+    }
 }
 
 function showUIElementsAfterLoading(): void {
@@ -495,6 +518,9 @@ function showUIElementsAfterLoading(): void {
 
     if (footerCoordinatesElement) {
         footerCoordinatesElement.style.display = 'block'
+    }
+    if (footerProjectionElement) {
+        footerProjectionElement.style.display = 'block'
     }
 }
 
@@ -521,6 +547,10 @@ function createFooter(): void {
         footerCoordinatesElement = existing.querySelector('#coordinates')
         if (footerCoordinatesElement) {
             footerCoordinatesElement.style.display = 'none'
+        }
+        footerProjectionElement = existing.querySelector('#projection-info')
+        if (footerProjectionElement) {
+            footerProjectionElement.style.display = 'none'
         }
         return
     }
@@ -556,8 +586,13 @@ function createFooter(): void {
                 jeantimex
             </a>
         </div>
-        <div id="coordinates" style="pointer-events: none; font-family: monospace; font-size: 12px; opacity: 0.8; display: none;">
-            Lat: 0.00°, Lng: 0.00°
+        <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
+            <div id="projection-info" style="pointer-events: none; font-family: monospace; font-size: 12px; opacity: 0.8; display: none;" title="${currentProjectionDefinition.description}">
+                Projection: ${currentProjectionDefinition.label}
+            </div>
+            <div id="coordinates" style="pointer-events: none; font-family: monospace; font-size: 12px; opacity: 0.8; display: none;">
+                Lat: 0.00°, Lng: 0.00°
+            </div>
         </div>
     `
 
@@ -566,16 +601,45 @@ function createFooter(): void {
     if (footerCoordinatesElement) {
         footerCoordinatesElement.style.display = 'none'
     }
+    footerProjectionElement = footer.querySelector('#projection-info')
+    if (footerProjectionElement) {
+        footerProjectionElement.style.display = 'none'
+    }
 }
 
 function updateCoordinateDisplay(): void {
     if (!footerCoordinatesElement || !camera || !earth) return
 
-    const direction = new THREE.Vector3(0, 0, 0).sub(camera.position).normalize()
-    const surfacePoint = direction.clone().multiplyScalar(earth.getRadius())
-    const coords = vector3ToLatLng(surfacePoint, earth.getRadius())
+    if (footerProjectionElement) {
+        footerProjectionElement.textContent = `Projection: ${currentProjectionDefinition.label}`
+        footerProjectionElement.setAttribute('title', currentProjectionDefinition.description)
+    }
 
-    footerCoordinatesElement.textContent = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}°`
+    if (isGlobeProjection(currentProjection)) {
+        const direction = new THREE.Vector3(0, 0, 0).sub(camera.position).normalize()
+        const surfacePoint = direction.clone().multiplyScalar(earth.getRadius())
+        const coords = vector3ToLatLng(surfacePoint, earth.getRadius())
+        footerCoordinatesElement.textContent = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}° — ${currentProjectionDefinition.label}`
+        return
+    }
+
+    const mapDirection = new THREE.Vector3(0, 0, 0).sub(camera.position).normalize()
+    const denom = mapDirection.z
+    if (Math.abs(denom) < 1e-6) {
+        footerCoordinatesElement.textContent = `Lat: --°, Lng: --° — ${currentProjectionDefinition.label}`
+        return
+    }
+
+    const t = -camera.position.z / denom
+    if (t <= 0) {
+        footerCoordinatesElement.textContent = `Lat: --°, Lng: --° — ${currentProjectionDefinition.label}`
+        return
+    }
+
+    const intersection = camera.position.clone().add(mapDirection.clone().multiplyScalar(t))
+    const mapRadius = earth.getRadius()
+    const coords = inverseProjectToLatLng(intersection, mapRadius, currentProjection)
+    footerCoordinatesElement.textContent = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}° — ${currentProjectionDefinition.label}`
 }
 
 // Setup dat.GUI
@@ -687,7 +751,11 @@ function updateAnimationSpeed(value: number): void {
 }
 
 function toggleAtmosphereEffect(enabled: boolean): void {
-    if (earth && earth.atmosphere) {
+    if (earth && earth.atmosphere && earth.atmosphere.mesh) {
+        if (!isGlobeProjection(currentProjection)) {
+            earth.atmosphere.mesh.visible = false
+            return
+        }
         earth.atmosphere.mesh.visible = enabled
     }
 }
@@ -777,6 +845,9 @@ function setupGlobalControls(): void {
         },
         onReturnFlightChange: (value: boolean) => {
             updateReturnFlight(value)
+        },
+        onProjectionChange: (value: string) => {
+            handleProjectionLabelChange(value)
         }
     }, {
         planeSize: params.planeSize,
@@ -796,7 +867,9 @@ function setupGlobalControls(): void {
         hidePath: params.hidePath,
         numFlights: params.numFlights,
         flightCountRange: { min: 1, max: MAX_FLIGHTS, step: 1 },
-        returnFlight: params.returnFlight
+        returnFlight: params.returnFlight,
+        projection: params.projection,
+        projectionOptions: PROJECTION_LABELS
     })
 
     guiControls = controlsManager.getControls()
@@ -860,24 +933,7 @@ function updateSunPosition(): void {
 function setInitialCameraPosition(): void {
     if (!earth || initialCameraPositioned) return
 
-    const radius = earth.getRadius()
-    const sunPos = getSunVector3(radius, getCurrentUtcTimeHours())
-    const sunDirection = sunPos.clone().normalize()
-
-    const angle = THREE.MathUtils.degToRad(70)
-    const rotatedDirection = new THREE.Vector3(
-        sunDirection.x * Math.cos(angle) + sunDirection.z * Math.sin(angle),
-        sunDirection.y,
-        -sunDirection.x * Math.sin(angle) + sunDirection.z * Math.cos(angle)
-    )
-
-    const targetDistance = radius * 2.1
-    const targetPosition = rotatedDirection.multiplyScalar(targetDistance)
-    const startPosition = targetPosition.clone().multiplyScalar(1.25)
-
-    camera.position.copy(startPosition)
-    camera.lookAt(0, 0, 0)
-    animateCameraToPosition(camera, startPosition, targetPosition, 3000, 500)
+    positionCameraForProjection(currentProjectionDefinition, { animate: true })
 
     initialCameraPositioned = true
 
@@ -1012,6 +1068,13 @@ function cloneControlPoints(points: THREE.Vector3[]): THREE.Vector3[] {
     return points.map(point => point.clone())
 }
 
+function convertControlPointsForProjection(points: THREE.Vector3[], target: ProjectionType): THREE.Vector3[] {
+    if (!points || !points.length) {
+        return []
+    }
+    return points.map(point => convertVector3BetweenProjections(point, EARTH_RADIUS, BASE_PROJECTION, target))
+}
+
 // Create a single flight from config
 function createFlightFromConfig(config: FlightConfig, flightIndex: number): Flight {
     // Add merged renderers and indices to config
@@ -1076,6 +1139,7 @@ function initializeFlights(): void {
         returnMode: params.returnFlight,
         baseElevation: params.elevationOffset
     })
+    mergedPanes.setProjectionMode(isGlobeProjection(currentProjection))
 
     updateDashPattern()
     applyPaneTexture()
@@ -1103,7 +1167,7 @@ function initializeFlights(): void {
 
         const flightConfig: FlightConfig = {
             ...baseConfig,
-            controlPoints: cloneControlPoints(baseConfig.controlPoints),
+            controlPoints: convertControlPointsForProjection(baseConfig.controlPoints, currentProjection),
             segmentCount: params.segmentCount,
             curveColor: baseConfig.curveColor,
             paneSize: params.planeSize,
@@ -1147,7 +1211,7 @@ function updateFlightCount(count: number): void {
                 }
                 const flightConfig: FlightConfig = {
                     ...baseConfig,
-                    controlPoints: cloneControlPoints(baseConfig.controlPoints),
+                    controlPoints: convertControlPointsForProjection(baseConfig.controlPoints, currentProjection),
                     segmentCount: params.segmentCount,
                     curveColor: baseConfig.curveColor,
                     paneSize: params.planeSize,
@@ -1311,6 +1375,108 @@ function updateReturnFlight(value: boolean): void {
     }
 }
 
+function handleProjectionLabelChange(label: string): void {
+    const definition = findProjectionDefinitionByLabel(label) || currentProjectionDefinition
+    if (!definition) {
+        return
+    }
+
+    if (definition.id === currentProjection) {
+        if (controlsManager && typeof controlsManager.setProjection === 'function') {
+            controlsManager.setProjection(definition.label)
+        }
+        return
+    }
+
+    applyProjectionDefinition(definition, { animateCamera: false })
+}
+
+function applyProjectionDefinition(definition: ProjectionDefinition, options: { animateCamera?: boolean } = {}): void {
+    currentProjection = definition.id
+    currentProjectionDefinition = definition
+    params.projection = definition.label
+
+    if (guiControls) {
+        guiControls.projection = definition.label
+    }
+
+    if (controlsManager && typeof controlsManager.setProjection === 'function') {
+        controlsManager.setProjection(definition.label)
+    }
+
+    if (earth) {
+        earth.setProjection(currentProjection)
+    }
+
+    if (guiControls && typeof guiControls.atmosphereEffect === 'boolean') {
+        toggleAtmosphereEffect(guiControls.atmosphereEffect)
+    }
+
+    const isGlobe = definition.isGlobe
+
+    if (stars && stars.mesh) {
+        stars.mesh.visible = isGlobe
+    }
+
+    if (mergedPanes) {
+        mergedPanes.setProjectionMode(isGlobe)
+    }
+
+    initializeFlights()
+    positionCameraForProjection(definition, { animate: options.animateCamera ?? false })
+    updateCoordinateDisplay()
+}
+
+function configureControlsForProjection(definition: ProjectionDefinition): void {
+    if (!controls) return
+
+    const isGlobe = definition.isGlobe
+    controls.enableRotate = isGlobe
+    controls.enablePan = !isGlobe
+    controls.enableZoom = true
+    controls.screenSpacePanning = !isGlobe
+    controls.minDistance = isGlobe ? 3200 : EARTH_RADIUS * 0.8
+    controls.maxDistance = isGlobe ? 20000 : EARTH_RADIUS * 6
+    controls.target.set(0, 0, 0)
+    controls.update()
+}
+
+function positionCameraForProjection(definition: ProjectionDefinition, options: { animate?: boolean } = {}): void {
+    const isGlobe = definition.isGlobe
+    const radius = earth ? earth.getRadius() : EARTH_RADIUS
+    const animate = !!options.animate
+
+    const target = new THREE.Vector3(0, 0, 0)
+    let targetPosition: THREE.Vector3
+    let startPosition: THREE.Vector3
+
+    if (isGlobe) {
+        const sunVector = getSunVector3(radius, getCurrentUtcTimeHours()).normalize()
+        const angle = THREE.MathUtils.degToRad(70)
+        const rotatedDirection = new THREE.Vector3(
+            sunVector.x * Math.cos(angle) + sunVector.z * Math.sin(angle),
+            sunVector.y,
+            -sunVector.x * Math.sin(angle) + sunVector.z * Math.cos(angle)
+        )
+        const targetDistance = radius * 2.1
+        targetPosition = rotatedDirection.multiplyScalar(targetDistance)
+        startPosition = targetPosition.clone().multiplyScalar(1.25)
+    } else {
+        const distance = radius * 3.2
+        targetPosition = new THREE.Vector3(0, radius * 0.25, distance)
+        startPosition = targetPosition.clone()
+    }
+
+    camera.position.copy(animate ? startPosition : targetPosition)
+    camera.lookAt(target)
+
+    configureControlsForProjection(definition)
+
+    if (animate && isGlobe) {
+        animateCameraToPosition(camera, startPosition, targetPosition, 3000, 500)
+    }
+}
+
 function updatePaneStyle(style: string): void {
     const nextStyle = typeof style === 'string' ? style : params.paneStyle
     if (params.paneStyle !== nextStyle) {
@@ -1361,7 +1527,7 @@ function randomizeAllFlightCurves(): void {
         preGeneratedConfigs[index] = updatedConfig
 
         flight.setFlightData(updatedConfig.flightData)
-        flight.setControlPoints(cloneControlPoints(normalizedPoints))
+        flight.setControlPoints(convertControlPointsForProjection(normalizedPoints, currentProjection))
         flight.setPaneElevation(updatedConfig.elevationOffset)
         flight.setPaneTextureIndex(updatedConfig.paneTextureIndex)
         flight.setCurveColor(updatedConfig.curveColor)
@@ -1391,7 +1557,7 @@ stars.addToScene(scene)
 earth = new Earth(3000, () => {
     ;(window as any).earthTextureLoaded = true
     checkReadyToStart()
-})
+}, currentProjection)
 earth.addToScene(scene)
 
 // Add lighting
@@ -1421,13 +1587,16 @@ camera.position.set(0, 2000, 8000)
 camera.lookAt(0, 0, 0)
 
 // Setup OrbitControls
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.dampingFactor = 0.05
-controls.screenSpacePanning = false
-controls.minDistance = 3200
-controls.maxDistance = 20000
-controls.maxPolarAngle = Math.PI
+controls = new OrbitControls(camera, renderer.domElement)
+if (controls) {
+    controls.enableDamping = true
+    controls.dampingFactor = 0.05
+    controls.screenSpacePanning = false
+    controls.minDistance = 3200
+    controls.maxDistance = 20000
+    controls.maxPolarAngle = Math.PI
+}
+configureControlsForProjection(currentProjectionDefinition)
 
 // Performance profiling (toggle with 'p' key)
 let enableProfiling: boolean = false
@@ -1487,7 +1656,9 @@ function animate(): void {
 
     // Update controls
     if (enableProfiling) t0 = performance.now()
-    controls.update()
+    if (controls) {
+        controls.update()
+    }
     if (enableProfiling) {
         t1 = performance.now()
         perfStats.controlsUpdate += (t1 - t0!)

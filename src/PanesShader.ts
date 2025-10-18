@@ -77,6 +77,7 @@ export class PanesShader {
     private planesVisible: boolean = true;
     private returnModePreferred: boolean;
     private pendingReturnCompletion: Uint8Array;
+    private projectionMode: number = 0;
 
     constructor(scene: THREE.Scene, options: PanesShaderOptions = {}) {
         this.scene = scene;
@@ -151,7 +152,8 @@ export class PanesShader {
                 paneMap: { value: null },
                 useTexture: { value: 0.0 },
                 returnMode: { value: this.returnModeEnabled ? 1.0 : 0.0 },
-                paneVisibility: { value: 1.0 }
+                paneVisibility: { value: 1.0 },
+                projectionMode: { value: this.projectionMode }
             },
             vertexShader,
             fragmentShader,
@@ -429,6 +431,13 @@ export class PanesShader {
         this.planesVisible = !!visible;
         if (this.material && this.material.uniforms && this.material.uniforms.paneVisibility) {
             this.material.uniforms.paneVisibility.value = this.planesVisible ? 1.0 : 0.0;
+        }
+    }
+
+    public setProjectionMode(isGlobe: boolean): void {
+        this.projectionMode = isGlobe ? 0 : 1;
+        if (this.material && this.material.uniforms && this.material.uniforms.projectionMode) {
+            this.material.uniforms.projectionMode.value = this.projectionMode;
         }
     }
 

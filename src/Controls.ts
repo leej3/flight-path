@@ -61,6 +61,8 @@ interface ControlsOptions {
   planeColor?: string | number | ColorObject;
   animationSpeed?: number;
   elevationOffset?: number;
+  projection?: string;
+  projectionOptions?: string[];
   paneStyle?: string;
   hidePlane?: boolean;
   dashSize?: number;
@@ -90,6 +92,7 @@ interface GuiControls {
   planeColor: string;
   animationSpeed: number;
   elevationOffset: number;
+  projection: string;
   paneStyle: string;
   hidePlane: boolean;
   dashSize: number;
@@ -120,6 +123,7 @@ interface ControlsCallbacks {
   onPlaneElevationChange?: (value: number) => void;
   onPaneStyleChange?: (value: string) => void;
   onHidePlaneChange?: (value: boolean) => void;
+  onProjectionChange?: (value: string) => void;
 }
 
 // Interface for controllers storage
@@ -139,6 +143,7 @@ interface Controllers {
   elevationOffset?: GUIController;
   paneStyle?: GUIController;
   hidePlane?: GUIController;
+  projection?: GUIController;
 }
 
 /**
@@ -163,6 +168,7 @@ export class Controls {
       planeColor: '#ff6666',
       animationSpeed: 0.1,
       elevationOffset: 15,
+      projection: 'Globe (3D)',
       paneStyle: 'SVG',
       hidePlane: false,
       dashSize: 40,
@@ -196,6 +202,10 @@ export class Controls {
 
     if (options.elevationOffset !== undefined) {
       this.guiControls.elevationOffset = options.elevationOffset;
+    }
+
+    if (options.projection !== undefined) {
+      this.guiControls.projection = options.projection;
     }
 
     if (options.paneStyle !== undefined) {
@@ -239,11 +249,13 @@ export class Controls {
       elevationRange: options.elevationRange || {},
       paneStyleOptions: options.paneStyleOptions || ['Pane', 'SVG']
     });
-    this.setupEarthControls();
+    this.setupEarthControls({
+      projectionOptions: options.projectionOptions || []
+    });
     this.setupBrightnessControls();
   }
 
-  private setupEarthControls(): void {
+  private setupEarthControls(config: { projectionOptions?: string[] } = {}): void {
     if (!this.gui) return;
 
     const earthFolder: GUIFolder = this.gui.addFolder("Earth Controls");
@@ -265,6 +277,17 @@ export class Controls {
           this.callbacks.onAtmosphereEffectChange(value);
         }
       });
+
+    if (config.projectionOptions && config.projectionOptions.length > 0) {
+      this.controllers.projection = earthFolder
+        .add(this.guiControls, "projection", config.projectionOptions)
+        .name("Projection")
+        .onChange((value: string) => {
+          if (this.callbacks.onProjectionChange) {
+            this.callbacks.onProjectionChange(value);
+          }
+        });
+    }
 
     this.controllers.realTimeSun = earthFolder
       .add(this.guiControls, "realTimeSun")
@@ -597,6 +620,16 @@ export class Controls {
     this.guiControls.paneStyle = value;
     if (this.controllers.paneStyle) {
       this.controllers.paneStyle.updateDisplay();
+    }
+  }
+
+  public setProjection(value: string): void {
+    if (typeof value !== "string") {
+      return;
+    }
+    this.guiControls.projection = value;
+    if (this.controllers.projection) {
+      this.controllers.projection.updateDisplay();
     }
   }
 

@@ -15,6 +15,7 @@ uniform float time;
 uniform float baseSize;
 uniform float returnMode;
 uniform float paneVisibility;
+uniform float projectionMode;
 
 // Varyings
 varying vec3 vColor;
@@ -201,8 +202,18 @@ void main() {
     tangent *= travelDirection;
 
     // Default up vector
-    vec3 up = vec3(0.0, 1.0, 0.0);
-    vec3 surfaceNormal = normalize(curvePosition);
+    vec3 up = projectionMode > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 surfaceNormal;
+    if (projectionMode > 0.5) {
+        surfaceNormal = vec3(0.0, 0.0, 1.0);
+    } else {
+        float lengthSq = dot(curvePosition, curvePosition);
+        if (lengthSq < 1e-6) {
+            surfaceNormal = vec3(0.0, 1.0, 0.0);
+        } else {
+            surfaceNormal = normalize(curvePosition);
+        }
+    }
     curvePosition += surfaceNormal * instanceElevation;
 
     // Create orientation matrix
