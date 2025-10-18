@@ -48,6 +48,9 @@ interface FlightConfig {
     paneTextureIndex?: number;
     planeInfo?: PlaneEntry | null;
     _randomSpeed?: number;
+    originalControlPoints?: THREE.Vector3[];
+    _excluded?: boolean;
+    _exclusionReason?: string;
 }
 
 interface SvgAtlasInfo {
@@ -63,6 +66,12 @@ interface PerfStats {
     controlsUpdate: number;
     render: number;
     total: number;
+}
+
+interface ProjectionExclusion {
+    departure: Geolocation | null;
+    arrival: Geolocation | null;
+    reason: string;
 }
 
 interface GuiParams {
@@ -167,6 +176,9 @@ let footerCoordinatesElement: HTMLElement | null = null
 let footerProjectionElement: HTMLElement | null = null
 let controlsManager: Controls | null = null
 let guiControls: any = null
+let activeConfigCount: number = 0
+let projectionExclusions: ProjectionExclusion[] = []
+let lastCoordinateDisplayText: string = ''
 
 // GUI controls
 const params: GuiParams = {
@@ -218,6 +230,9 @@ function getRandomPlaneEntry(): PlaneEntry | null {
 function ensurePlaneDefaults(config: Partial<FlightConfig> = {}): FlightConfig {
     const providedPlaneInfo = config.planeInfo
     let planeEntry: PlaneEntry | null = null
+    const originalControlPoints = config.originalControlPoints
+        ? cloneControlPoints(config.originalControlPoints)
+        : (config.controlPoints ? cloneControlPoints(config.controlPoints) : [])
 
     if (providedPlaneInfo && typeof providedPlaneInfo === 'object') {
         if (typeof providedPlaneInfo.atlasIndex === 'number') {
@@ -258,7 +273,8 @@ function ensurePlaneDefaults(config: Partial<FlightConfig> = {}): FlightConfig {
             paneColor: fallbackColor,
             paneTextureIndex: fallbackTextureIndex,
             planeInfo: providedPlaneInfo ?? null,
-            flightData: config.flightData || null
+            flightData: config.flightData || null,
+            originalControlPoints
         }
     }
 
@@ -273,7 +289,8 @@ function ensurePlaneDefaults(config: Partial<FlightConfig> = {}): FlightConfig {
         paneColor: parseHexColor(planeEntry.color, DEFAULT_PLANE_COLOR),
         paneTextureIndex: planeEntry.atlasIndex,
         planeInfo: clonePlaneEntry(planeEntry),
-        flightData: config.flightData || null
+        flightData: config.flightData || null,
+        originalControlPoints
     }
 }
 
@@ -421,7 +438,8 @@ function preGenerateFlightConfigs(): void {
                 paneColor: configWithPlane.paneColor,
                 planeInfo: configWithPlane.planeInfo,
                 _randomSpeed: typeof configWithPlane.animationSpeed === 'number' ? configWithPlane.animationSpeed : undefined,
-                returnFlight: params.returnFlight
+                returnFlight: params.returnFlight,
+                originalControlPoints: cloneControlPoints(normalizedPoints)
             })
         })
 
@@ -449,7 +467,8 @@ function preGenerateFlightConfigs(): void {
             planeInfo: config.planeInfo,
             _randomSpeed: typeof config.animationSpeed === 'number' ? config.animationSpeed : undefined,
             returnFlight: params.returnFlight,
-            flightData: null
+            flightData: null,
+            originalControlPoints: cloneControlPoints(normalizedPoints)
         })
     }
 }
@@ -611,35 +630,42 @@ function updateCoordinateDisplay(): void {
     if (!footerCoordinatesElement || !camera || !earth) return
 
     if (footerProjectionElement) {
-        footerProjectionElement.textContent = `Projection: ${currentProjectionDefinition.label}`
+        const projectionText = `Projection: ${currentProjectionDefinition.label}`
+        if (footerProjectionElement.textContent !== projectionText) {
+            footerProjectionElement.textContent = projectionText
+        }
         footerProjectionElement.setAttribute('title', currentProjectionDefinition.description)
     }
+
+    let nextDisplayText: string
 
     if (isGlobeProjection(currentProjection)) {
         const direction = new THREE.Vector3(0, 0, 0).sub(camera.position).normalize()
         const surfacePoint = direction.clone().multiplyScalar(earth.getRadius())
         const coords = vector3ToLatLng(surfacePoint, earth.getRadius())
-        footerCoordinatesElement.textContent = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}° — ${currentProjectionDefinition.label}`
-        return
+        nextDisplayText = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}° — ${currentProjectionDefinition.label}`
+    } else {
+        const mapDirection = new THREE.Vector3(0, 0, 0).sub(camera.position).normalize()
+        const denom = mapDirection.z
+        if (Math.abs(denom) < 1e-6) {
+            nextDisplayText = `Lat: --°, Lng: --° — ${currentProjectionDefinition.label}`
+        } else {
+            const t = -camera.position.z / denom
+            if (t <= 0) {
+                nextDisplayText = `Lat: --°, Lng: --° — ${currentProjectionDefinition.label}`
+            } else {
+                const intersection = camera.position.clone().add(mapDirection.clone().multiplyScalar(t))
+                const mapRadius = earth.getRadius()
+                const coords = inverseProjectToLatLng(intersection, mapRadius, currentProjection)
+                nextDisplayText = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}° — ${currentProjectionDefinition.label}`
+            }
+        }
     }
 
-    const mapDirection = new THREE.Vector3(0, 0, 0).sub(camera.position).normalize()
-    const denom = mapDirection.z
-    if (Math.abs(denom) < 1e-6) {
-        footerCoordinatesElement.textContent = `Lat: --°, Lng: --° — ${currentProjectionDefinition.label}`
-        return
+    if (lastCoordinateDisplayText !== nextDisplayText) {
+        footerCoordinatesElement.textContent = nextDisplayText
+        lastCoordinateDisplayText = nextDisplayText
     }
-
-    const t = -camera.position.z / denom
-    if (t <= 0) {
-        footerCoordinatesElement.textContent = `Lat: --°, Lng: --° — ${currentProjectionDefinition.label}`
-        return
-    }
-
-    const intersection = camera.position.clone().add(mapDirection.clone().multiplyScalar(t))
-    const mapRadius = earth.getRadius()
-    const coords = inverseProjectToLatLng(intersection, mapRadius, currentProjection)
-    footerCoordinatesElement.textContent = `Lat: ${coords.lat.toFixed(2)}°, Lng: ${coords.lng.toFixed(2)}° — ${currentProjectionDefinition.label}`
 }
 
 // Setup dat.GUI
@@ -1068,11 +1094,130 @@ function cloneControlPoints(points: THREE.Vector3[]): THREE.Vector3[] {
     return points.map(point => point.clone())
 }
 
-function convertControlPointsForProjection(points: THREE.Vector3[], target: ProjectionType): THREE.Vector3[] {
-    if (!points || !points.length) {
+function getOriginalControlPoints(config: FlightConfig): THREE.Vector3[] {
+    if (config.originalControlPoints && config.originalControlPoints.length) {
+        return cloneControlPoints(config.originalControlPoints)
+    }
+    if (config.controlPoints && config.controlPoints.length) {
+        return cloneControlPoints(config.controlPoints)
+    }
+    return []
+}
+
+function convertControlPointsForProjection(
+    input: FlightConfig | THREE.Vector3[],
+    target: ProjectionType,
+    radius: number = EARTH_RADIUS
+): THREE.Vector3[] {
+    const sourcePoints = Array.isArray(input)
+        ? cloneControlPoints(input)
+        : getOriginalControlPoints(input)
+
+    if (!sourcePoints.length) {
         return []
     }
-    return points.map(point => convertVector3BetweenProjections(point, EARTH_RADIUS, BASE_PROJECTION, target))
+
+    if (target === BASE_PROJECTION) {
+        return sourcePoints
+    }
+
+    return sourcePoints.map(point =>
+        convertVector3BetweenProjections(point, radius, BASE_PROJECTION, target)
+    )
+}
+
+interface FlatworldBounds {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+}
+
+function getFlatworldBounds(radius: number = EARTH_RADIUS): FlatworldBounds {
+    const halfWidth = Math.PI * radius
+    const halfHeight = (Math.PI * radius) / 2
+    return {
+        minX: -halfWidth,
+        maxX: halfWidth,
+        minY: -halfHeight,
+        maxY: halfHeight
+    }
+}
+
+function isPointWithinBounds(point: THREE.Vector3, bounds: FlatworldBounds): boolean {
+    return (
+        point.x >= bounds.minX &&
+        point.x <= bounds.maxX &&
+        point.y >= bounds.minY &&
+        point.y <= bounds.maxY
+    )
+}
+
+function isFlightWithinFlatworld(points: THREE.Vector3[], radius: number = EARTH_RADIUS): boolean {
+    if (!points.length) {
+        return true
+    }
+
+    const bounds = getFlatworldBounds(radius)
+    const curve = new THREE.CatmullRomCurve3(points)
+    const samples = Math.max(32, params.segmentCount)
+
+    for (let i = 0; i <= samples; i++) {
+        const t = i / samples
+        const point = curve.getPoint(t)
+        if (!isPointWithinBounds(point, bounds)) {
+            return false
+        }
+    }
+
+    return true
+}
+
+function getLatLngFromVector(point: THREE.Vector3): Geolocation {
+    const coords = vector3ToLatLng(point, EARTH_RADIUS)
+    return {
+        lat: Number.isFinite(coords.lat) ? coords.lat : 0,
+        lng: Number.isFinite(coords.lng) ? coords.lng : 0
+    }
+}
+
+function describeFlight(config: FlightConfig): ProjectionExclusion {
+    if (config.flightData) {
+        return {
+            departure: config.flightData.departure ?? null,
+            arrival: config.flightData.arrival ?? null,
+            reason: config._exclusionReason || 'Excluded'
+        }
+    }
+
+    const originalPoints = getOriginalControlPoints(config)
+    const start = originalPoints[0]
+    const end = originalPoints[originalPoints.length - 1]
+    const departure = start ? getLatLngFromVector(start) : null
+    const arrival = end ? getLatLngFromVector(end) : null
+
+    return {
+        departure,
+        arrival,
+        reason: config._exclusionReason || 'Excluded'
+    }
+}
+
+function reportProjectionExclusions(): void {
+    if (typeof window !== 'undefined') {
+        (window as any).flatworldExclusions = projectionExclusions || []
+    }
+
+    if (currentProjection !== 'flatworld') {
+        return
+    }
+
+    if (!projectionExclusions.length) {
+        console.info('[Flatworld] All flights fit within the flatworld bounds.')
+        return
+    }
+
+    console.warn(`Flatworld excluded ${projectionExclusions.length} flight(s) that exceed the map bounds. Details available via window.flatworldExclusions`, projectionExclusions)
 }
 
 // Create a single flight from config
@@ -1144,30 +1289,75 @@ function initializeFlights(): void {
     updateDashPattern()
     applyPaneTexture()
 
-    const availableConfigs = preGeneratedConfigs.length
-    const desiredCount = availableConfigs > 0
-        ? Math.min(params.numFlights, availableConfigs)
-        : params.numFlights
+    const radius = earth ? earth.getRadius() : EARTH_RADIUS
+    const validConfigs: FlightConfig[] = []
+    const excludedConfigs: FlightConfig[] = []
+    const newExclusions: ProjectionExclusion[] = []
 
-    if (availableConfigs > 0 && params.numFlights !== desiredCount) {
+    const sourceConfigs = preGeneratedConfigs.length ? preGeneratedConfigs : []
+
+    if (!sourceConfigs.length) {
+        const randomConfig = assignRandomPlane(FlightUtils.generateRandomFlightConfig({ numControlPoints: 2 }))
+        randomConfig.originalControlPoints = cloneControlPoints(normalizeControlPoints(randomConfig.controlPoints))
+        preGeneratedConfigs.push(randomConfig)
+    }
+
+    const configurations = preGeneratedConfigs.length ? preGeneratedConfigs : []
+
+    configurations.forEach((config) => {
+        const baseConfig = ensurePlaneDefaults(config)
+        if (!baseConfig.originalControlPoints || !baseConfig.originalControlPoints.length) {
+            baseConfig.originalControlPoints = getOriginalControlPoints(baseConfig)
+        }
+
+        const projectedPoints = convertControlPointsForProjection(baseConfig, currentProjection, radius)
+        baseConfig.controlPoints = projectedPoints
+        baseConfig.returnFlight = params.returnFlight
+
+        let isValid = true
+        let exclusionReason: string | undefined
+
+        if (currentProjection === 'flatworld') {
+            isValid = isFlightWithinFlatworld(projectedPoints, radius)
+            if (!isValid) {
+                exclusionReason = 'Flight path exceeds flatworld map bounds'
+            }
+        }
+
+        baseConfig._excluded = !isValid
+        baseConfig._exclusionReason = exclusionReason
+
+        if (isValid) {
+            validConfigs.push(baseConfig)
+        } else {
+            excludedConfigs.push(baseConfig)
+            newExclusions.push(describeFlight(baseConfig))
+        }
+    })
+
+    preGeneratedConfigs = [...validConfigs, ...excludedConfigs]
+    activeConfigCount = validConfigs.length
+    projectionExclusions = currentProjection === 'flatworld' ? newExclusions : []
+
+    let desiredCount = params.numFlights
+    if (activeConfigCount > 0) {
+        desiredCount = Math.min(params.numFlights, activeConfigCount)
+    } else {
+        desiredCount = 0
+    }
+
+    if (params.numFlights !== desiredCount) {
         params.numFlights = desiredCount
+        if (controlsManager && typeof controlsManager.setFlightCount === 'function') {
+            controlsManager.setFlightCount(desiredCount)
+        }
     }
 
     for (let i = 0; i < desiredCount; i++) {
-        let baseConfig: FlightConfig
-        if (preGeneratedConfigs.length) {
-            const configIndex = i % preGeneratedConfigs.length
-            baseConfig = ensurePlaneDefaults(preGeneratedConfigs[configIndex])
-            baseConfig.returnFlight = params.returnFlight
-            preGeneratedConfigs[configIndex] = baseConfig
-        } else {
-            baseConfig = assignRandomPlane(FlightUtils.generateRandomFlightConfig({ numControlPoints: 2 }))
-            baseConfig.returnFlight = params.returnFlight
-        }
-
+        const baseConfig = validConfigs[i]
         const flightConfig: FlightConfig = {
             ...baseConfig,
-            controlPoints: convertControlPointsForProjection(baseConfig.controlPoints, currentProjection),
+            controlPoints: cloneControlPoints(baseConfig.controlPoints),
             segmentCount: params.segmentCount,
             curveColor: baseConfig.curveColor,
             paneSize: params.planeSize,
@@ -1175,7 +1365,8 @@ function initializeFlights(): void {
             animationSpeed: resolveAnimationSpeed(baseConfig),
             elevationOffset: baseConfig.elevationOffset !== undefined ? baseConfig.elevationOffset : params.elevationOffset,
             paneTextureIndex: baseConfig.paneTextureIndex,
-            returnFlight: params.returnFlight
+            returnFlight: params.returnFlight,
+            originalControlPoints: baseConfig.originalControlPoints ? cloneControlPoints(baseConfig.originalControlPoints) : undefined
         }
         const flight = createFlightFromConfig(flightConfig, i)
         flights.push(flight)
@@ -1186,12 +1377,13 @@ function initializeFlights(): void {
     updatePlaneVisibility()
 
     applyReturnMode()
+    reportProjectionExclusions()
 }
 
 // Update flight count (preserves existing flights)
 function updateFlightCount(count: number): void {
     const oldCount = flights.length
-    const availableConfigs = preGeneratedConfigs.length || MAX_FLIGHTS
+    const availableConfigs = activeConfigCount || preGeneratedConfigs.length || 0
     const targetCount = Math.min(count, availableConfigs)
     params.numFlights = targetCount
 
@@ -1200,18 +1392,17 @@ function updateFlightCount(count: number): void {
         if (targetCount > 1) {
             for (let i = oldCount; i < targetCount; i++) {
                 let baseConfig: FlightConfig
-                if (preGeneratedConfigs.length) {
-                    const configIndex = i % preGeneratedConfigs.length
-                    baseConfig = ensurePlaneDefaults(preGeneratedConfigs[configIndex])
+                if (preGeneratedConfigs.length && i < activeConfigCount) {
+                    baseConfig = ensurePlaneDefaults(preGeneratedConfigs[i])
                     baseConfig.returnFlight = params.returnFlight
-                    preGeneratedConfigs[configIndex] = baseConfig
                 } else {
                     baseConfig = assignRandomPlane(FlightUtils.generateRandomFlightConfig({ numControlPoints: 2 }))
                     baseConfig.returnFlight = params.returnFlight
+                    baseConfig.originalControlPoints = cloneControlPoints(normalizeControlPoints(baseConfig.controlPoints))
                 }
                 const flightConfig: FlightConfig = {
                     ...baseConfig,
-                    controlPoints: convertControlPointsForProjection(baseConfig.controlPoints, currentProjection),
+                    controlPoints: convertControlPointsForProjection(baseConfig, currentProjection),
                     segmentCount: params.segmentCount,
                     curveColor: baseConfig.curveColor,
                     paneSize: params.planeSize,
@@ -1219,7 +1410,8 @@ function updateFlightCount(count: number): void {
                     animationSpeed: resolveAnimationSpeed(baseConfig),
                     elevationOffset: baseConfig.elevationOffset !== undefined ? baseConfig.elevationOffset : params.elevationOffset,
                     paneTextureIndex: baseConfig.paneTextureIndex,
-                    returnFlight: params.returnFlight
+                    returnFlight: params.returnFlight,
+                    originalControlPoints: baseConfig.originalControlPoints ? cloneControlPoints(baseConfig.originalControlPoints) : undefined
                 }
                 const flight = createFlightFromConfig(flightConfig, i)
                 flights.push(flight)
@@ -1524,10 +1716,20 @@ function randomizeAllFlightCurves(): void {
         updatedConfig = assignRandomPlane(updatedConfig)
         updatedConfig._randomSpeed = params.randomSpeed ? randomConfig.animationSpeed : undefined
         updatedConfig.returnFlight = params.returnFlight
+        updatedConfig.originalControlPoints = cloneControlPoints(normalizedPoints)
+
+        const projectedPoints = convertControlPointsForProjection(updatedConfig, currentProjection)
+        if (currentProjection === 'flatworld') {
+            const radius = earth ? earth.getRadius() : EARTH_RADIUS
+            if (!isFlightWithinFlatworld(projectedPoints, radius)) {
+                return
+            }
+        }
+
         preGeneratedConfigs[index] = updatedConfig
 
         flight.setFlightData(updatedConfig.flightData)
-        flight.setControlPoints(convertControlPointsForProjection(normalizedPoints, currentProjection))
+        flight.setControlPoints(projectedPoints)
         flight.setPaneElevation(updatedConfig.elevationOffset)
         flight.setPaneTextureIndex(updatedConfig.paneTextureIndex)
         flight.setCurveColor(updatedConfig.curveColor)

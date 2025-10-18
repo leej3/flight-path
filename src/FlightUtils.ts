@@ -53,13 +53,16 @@ interface FlightConfigOptions extends RandomCurveOptions {
 export interface FlightConfig {
     controlPoints: THREE.Vector3[];
     segmentCount: number;
-    curveColor: number;
+    curveColor: number | any;
     paneCount: number;
     paneSize: number;
     paneColor: number;
     animationSpeed: number;
     tiltMode: string;
     returnFlight: boolean;
+    originalControlPoints?: THREE.Vector3[];
+    _excluded?: boolean;
+    _exclusionReason?: string;
 }
 
 /**
@@ -222,7 +225,8 @@ export class FlightUtils {
             paneColor: options.paneColor || this.generateRandomColor(),
             animationSpeed: options.animationSpeed || THREE.MathUtils.randFloat(0.05, 0.15),
             tiltMode: options.tiltMode || 'Perpendicular',
-            returnFlight: options.returnFlight || false
+            returnFlight: options.returnFlight || false,
+            originalControlPoints: controlPoints.map(point => point.clone())
         }
     }
 }

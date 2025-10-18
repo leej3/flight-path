@@ -1,7 +1,13 @@
 import * as THREE from 'three'
 import { latLngToVector3, vector3ToLatLng, clamp } from './Utils.ts'
 
-export type ProjectionType = 'globe' | 'equirectangular' | 'mercator' | 'lambert' | 'azimuthal'
+export type ProjectionType =
+  | 'globe'
+  | 'equirectangular'
+  | 'mercator'
+  | 'lambert'
+  | 'azimuthal'
+  | 'flatworld'
 
 export interface ProjectionDefinition {
   id: ProjectionType;
@@ -44,6 +50,12 @@ export const PROJECTION_DEFINITIONS: ProjectionDefinition[] = [
     label: 'Azimuthal Equidistant (2D)',
     description: 'Planar projection preserving distances from the center point.',
     isGlobe: false
+  },
+  {
+    id: 'flatworld',
+    label: 'Flatworld (2D)',
+    description: 'Custom bounded map ensuring all paths stay within the map rectangle.',
+    isGlobe: false
   }
 ]
 
@@ -74,7 +86,8 @@ export function projectLatLngToVector3(
   }
 
   switch (projection) {
-    case 'equirectangular': {
+    case 'equirectangular':
+    case 'flatworld': {
       const x = radius * lngRad
       const y = radius * latRad
       const z = altitude
@@ -151,7 +164,8 @@ export function inverseProjectToLatLng(
   }
 
   switch (projection) {
-    case 'equirectangular': {
+    case 'equirectangular':
+    case 'flatworld': {
       const lat = THREE.MathUtils.radToDeg(point.y / radius)
       const lng = THREE.MathUtils.radToDeg(point.x / radius)
       return { lat, lng }
